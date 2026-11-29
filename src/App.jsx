@@ -46,6 +46,7 @@ import { supabase } from './lib/supabase';
 import FraudSafetyBanner from './components/FraudSafetyBanner';
 import CookieConsent from './components/CookieConsent';
 import ScrollingBanner from './components/ScrollingBanner';
+import SeasonalSanta from './components/SeasonalSanta';
 import WorkforceConsentPrompt from './components/WorkforceConsentPrompt';
 import { useCapability } from './hooks/useCapability';
 import { GovernanceProvider } from './contexts/GovernanceContext';
@@ -977,6 +978,7 @@ function AppContent() {
                 scrolled content, but pop-ups at z-50 now paint above the menu
                 because they come later in the page than the navbar. */}
             <div style={{ paddingTop: 'var(--navbar-height, 4rem)', position: 'relative' }}>
+                <SeasonalSanta />
                 <ScrollingBanner />
                 <WorkforceConsentPrompt />
                 <FraudSafetyBanner />

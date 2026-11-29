@@ -1,0 +1,88 @@
+/* Seasonal Santa strip. Sits in normal page flow under the menu, so it never
+   covers navigation and scrolls away with the page. */
+.ob-santa {
+    position: relative;
+    height: 46px;
+    overflow: hidden;
+    background: linear-gradient(90deg, #0f172a 0%, #172554 50%, #0f172a 100%);
+    border-bottom: 1px solid rgba(251, 191, 36, 0.25);
+}
+
+.ob-santa-star {
+    position: absolute;
+    color: #fde68a;
+    font-size: 11px;
+    opacity: 0.25;
+    animation: ob-santa-twinkle 3.2s ease-in-out infinite;
+    pointer-events: none;
+}
+
+.ob-santa-fly {
+    position: absolute;
+    left: 0;
+    top: 3px;
+    height: 40px;
+    pointer-events: none;
+    animation: ob-santa-glide 26s linear infinite;
+    will-change: transform;
+}
+
+.ob-santa-svg {
+    height: 40px;
+    width: auto;
+    display: block;
+    animation: ob-santa-bob 1.8s ease-in-out infinite;
+}
+
+.ob-santa-deer {
+    transform-origin: 28px 34px;
+    animation: ob-santa-trot 0.6s ease-in-out infinite alternate;
+}
+
+.ob-santa-close {
+    position: absolute;
+    right: 8px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 26px;
+    height: 26px;
+    line-height: 24px;
+    border-radius: 9999px;
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    background: rgba(15, 23, 42, 0.7);
+    color: #e2e8f0;
+    font-size: 16px;
+    cursor: pointer;
+    z-index: 2;
+}
+.ob-santa-close:hover { background: rgba(30, 41, 59, 0.95); }
+
+@keyframes ob-santa-glide {
+    0%   { transform: translateX(-170px); }
+    82%  { transform: translateX(calc(100vw + 20px)); }
+    100% { transform: translateX(calc(100vw + 20px)); }
+}
+@keyframes ob-santa-bob {
+    0%, 100% { transform: translateY(0); }
+    50%      { transform: translateY(-3px); }
+}
+@keyframes ob-santa-trot {
+    from { transform: rotate(-2deg); }
+    to   { transform: rotate(2deg); }
+}
+@keyframes ob-santa-twinkle {
+    0%, 100% { opacity: 0.15; }
+    50%      { opacity: 0.8; }
+}
+
+@media (max-width: 640px) {
+    .ob-santa { height: 40px; }
+    .ob-santa-fly, .ob-santa-svg { height: 34px; }
+    .ob-santa-fly { top: 3px; animation-duration: 20s; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .ob-santa-fly { animation: none; left: 50%; transform: translateX(-50%); }
+    .ob-santa-svg, .ob-santa-deer, .ob-santa-star { animation: none; }
+    .ob-santa-star { opacity: 0.4; }
+}
