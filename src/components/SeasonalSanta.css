@@ -23,7 +23,7 @@
     top: 3px;
     height: 40px;
     pointer-events: none;
-    animation: ob-santa-glide 26s linear infinite;
+    animation: ob-santa-glide 30s linear infinite;
     will-change: transform;
 }
 
@@ -35,7 +35,8 @@
 }
 
 .ob-santa-deer {
-    transform-origin: 28px 34px;
+    transform-box: fill-box;
+    transform-origin: 50% 60%;
     animation: ob-santa-trot 0.6s ease-in-out infinite alternate;
 }
 
@@ -58,7 +59,7 @@
 .ob-santa-close:hover { background: rgba(30, 41, 59, 0.95); }
 
 @keyframes ob-santa-glide {
-    0%   { transform: translateX(-170px); }
+    0%   { transform: translateX(-340px); }
     82%  { transform: translateX(calc(100vw + 20px)); }
     100% { transform: translateX(calc(100vw + 20px)); }
 }
@@ -78,7 +79,7 @@
 @media (max-width: 640px) {
     .ob-santa { height: 40px; }
     .ob-santa-fly, .ob-santa-svg { height: 34px; }
-    .ob-santa-fly { top: 3px; animation-duration: 20s; }
+    .ob-santa-fly { top: 3px; animation-duration: 22s; }
 }
 
 @media (prefers-reduced-motion: reduce) {
