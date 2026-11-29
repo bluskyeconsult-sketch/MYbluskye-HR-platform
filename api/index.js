@@ -19457,6 +19457,8 @@ function logApiAccess(req, res, ip, action, startedAt) {
     } catch (e) { /* the log must never break a request */ }
 }
 
+const blockedAttemptLoggedAt = new Map(); // ip -> last time a blocked attempt was written to security_events
+
 export default async function handler(req, res) {
     setCors(req, res);
     
@@ -19467,7 +19469,14 @@ export default async function handler(req, res) {
     // NEW (2026-08-07): global IP block check, before any action runs.
     const requestIP = getRequestIP(req);
     if (await isIPBlocked(requestIP)) {
-        await logSecurityEvent('blocked_ip_attempt', requestIP, 'warning', { action: req.query.action || null });
+        // 29 Nov 2026: one blocked address was logged 624 times in a day and filled the database. Now at most one row per address every
+        // 15 minutes per server instance. The request is still refused every time.
+        const nowMs = Date.now();
+        if (nowMs - (blockedAttemptLoggedAt.get(requestIP) || 0) > 15 * 60000) {
+            if (blockedAttemptLoggedAt.size > 5000) blockedAttemptLoggedAt.clear();
+            blockedAttemptLoggedAt.set(requestIP, nowMs);
+            await logSecurityEvent('blocked_ip_attempt', requestIP, 'warning', { action: req.query.action || null });
+        }
         return res.status(403).json({ error: 'Access denied' });
     }
 

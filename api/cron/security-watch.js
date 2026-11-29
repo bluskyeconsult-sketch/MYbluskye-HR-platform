@@ -136,6 +136,29 @@ export default async function handler(req, res) {
             }
         } catch (e) { console.warn('integrity check skipped:', e.message); }
 
+        // ---- 1c. Housekeeping (29 Nov 2026): keep the security log from filling the database ------------------------------
+        // Routine "api_request" rows are ~98% of security_events; blocked_ip_attempt rows repeat for the same blocked address.
+        // Only those two kinds are trimmed (api_request after 30 days, blocked_ip_attempt after 14 days). Every other kind of
+        // security event, and every block, is kept as evidence. Small batches, with a time limit, so it can never slow the watcher.
+        try {
+            const started = Date.now();
+            const days = Number(await getConfig(sb, 'security_log_retention_days')) || 30;
+            const plan = [['api_request', Math.max(days, 7)], ['blocked_ip_attempt', 14]];
+            let removed = 0;
+            for (const [type, keepDays] of plan) {
+                const cutoff = new Date(Date.now() - keepDays * 86400000).toISOString();
+                for (let i = 0; i < 6 && Date.now() - started < 8000; i++) {
+                    const { data: old } = await sb.from('security_events').select('id').eq('event_type', type).lt('created_at', cutoff).limit(2000);
+                    if (!old || !old.length) break;
+                    const { error: delErr } = await sb.from('security_events').delete().in('id', old.map(r => r.id));
+                    if (delErr) break;
+                    removed += old.length;
+                    if (old.length < 2000) break;
+                }
+            }
+            if (removed) console.log(`security-watch housekeeping removed ${removed} routine log rows`);
+        } catch (e) { console.warn('housekeeping skipped:', e.message); }
+
         // ---- 2. New critical events from the database guards -----------------------------------------------
         const last = await getConfig(sb, 'security_watch_last_run');
         const since = typeof last === 'string' && !isNaN(Date.parse(last)) ? last : new Date(Date.now() - 15 * 60000).toISOString();

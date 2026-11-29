@@ -26,7 +26,9 @@ const ESCALATION_MINUTES = [60, 24 * 60, 7 * 24 * 60, 30 * 24 * 60];
 export const RULES = {
     // ---- new signals recorded by this file ----
     threat_attack_tool_ua:   { weight: 100, certain: true,  why: 'User-agent of a known hacking or scanning tool' },
-    threat_scripted_client_ua:{ weight: 100, certain: INCIDENT, why: 'Scripted client (python-urllib, curl, wget ...) talking to the API: the 8 Nov attacker used python-urllib' },
+    // 29 Nov 2026: a scripted client is blocked for 7 days (not forever) and is re-blocked the moment it returns. A one-off curl to the public
+    // "health" action is no longer recorded at all (see HARMLESS_ACTIONS), so uptime monitors and botnet pings cannot fill the block list.
+    threat_scripted_client_ua:{ weight: 100, certain: INCIDENT, blockDays: 7, why: 'Scripted client (python-urllib, curl, wget ...) talking to the API: the 8 Nov attacker used python-urllib' },
     threat_no_user_agent:    { weight: 60,  certain: false, why: 'Request with no user-agent: real browsers always send one' },
     threat_honeypot:         { weight: 100, certain: true,  why: 'Visited a decoy page no real visitor can reach (/.env, /wp-login.php ...)' },
     threat_exploit_url:      { weight: 100, certain: true,  why: 'Exploit string in the URL (directory traversal, Log4Shell)' },
@@ -35,6 +37,8 @@ export const RULES = {
     threat_unknown_action:   { weight: 8,   certain: false, why: 'Asked for an API action that does not exist (scanning)' },
     threat_forbidden:        { weight: 2,   certain: false, why: 'Signed in but repeatedly told "not allowed" (probing other people\'s data)' },
     threat_too_many_requests:{ weight: 5,   certain: false, why: 'Hit a per-feature rate limit' },
+    // 29 Nov 2026: calls to a protected action with no sign-in token and no sign that they came from our own pages (probing the AI and email actions).
+    threat_unauth_probe:     { weight: 25,  certain: false, blockDays: 7, why: 'Repeated calls to protected actions with no sign-in and not from our site (probing)' },
     // ---- signals your code already records, now counted towards the score ----
     user_login_failed:                 { weight: 3,   certain: false, why: 'Failed member login' },
     admin_login_failed:                { weight: 10,  certain: false, why: 'Failed admin login' },
@@ -62,6 +66,21 @@ const EXPLOIT_URL = /(\.\.\/|\.\.%2f|%2e%2e(%2f|\/)|\/etc\/passwd|\/etc\/shadow|
 const INJECTION_URL = /(union(\s|\+|%20)+(all(\s|\+|%20)+)?select|<script|%3cscript|javascript:|(\bor\b|%20or%20)(\s|\+|%20)*['"]?1['"]?(\s|\+|%20)*=(\s|\+|%20)*['"]?1|information_schema|sleep\((\s|%20)*\d|benchmark\(|;(\s|%20)*drop(\s|%20)+table|xp_cmdshell|load_file\()/i;
 const BODY_EXPLOIT = /\$\{jndi:/i;
 const ACTION_SHAPE = /^[A-Za-z0-9_-]{1,80}$/;
+// Public, read-only actions a script may call without meaning harm. A scripted client calling only these is not recorded or blocked.
+const HARMLESS_ACTIONS = new Set(['health']);
+// Actions that machines call on purpose (payment and email providers, schedulers): never counted as probing.
+const MACHINE_ACTION = /(webhook|stripe|brevo|callback|cron)/i;
+
+// True when the request carries our own site as Origin or Referer (a real page of ours made it).
+export function fromOurSite(req, env = process.env) {
+    const raw = String(req?.headers?.origin || req?.headers?.referer || '');
+    if (!raw) return false;
+    try {
+        const host = new URL(raw).hostname.toLowerCase().replace(/^www\./, '');
+        const site = new URL(env.SITE_URL || 'https://www.bluskyeconsult.com').hostname.toLowerCase().replace(/^www\./, '');
+        return host === site || host === 'bluskyeconsult.com' || host === 'localhost';
+    } catch { return false; }
+}
 
 export function isPrivateOrInvalidIp(ip) {
     if (!ip || typeof ip !== 'string' || ip === 'unknown' || ip.length > 45) return true;
@@ -76,7 +95,7 @@ export function inspectRequest(req, action) {
     const out = [];
     const ua = String(req.headers?.['user-agent'] || '');
     if (TOOL_UA.test(ua)) out.push({ event: 'threat_attack_tool_ua', details: { ua: ua.slice(0, 120) } });
-    else if (SCRIPT_UA.test(ua)) out.push({ event: 'threat_scripted_client_ua', details: { ua: ua.slice(0, 120), action: action || null } });
+    else if (SCRIPT_UA.test(ua)) { if (!HARMLESS_ACTIONS.has(String(action || ''))) out.push({ event: 'threat_scripted_client_ua', details: { ua: ua.slice(0, 120), action: action || null } }); }
     else if (!ua.trim() && action && action !== 'share-preview') out.push({ event: 'threat_no_user_agent', details: { action: action || null } });
     let url = String(req.url || '');
     try { url = decodeURIComponent(url); } catch { /* keep raw */ }
@@ -127,12 +146,13 @@ export function buildThreatGuard({ getSupabase, notify, env = process.env, now =
         try { const { data, error } = await sb.rpc('security_is_shared_ip', { p_ip: ip }); return !error && data === true; } catch { return false; }
     }
 
-    async function block(sb, ip, reason, counts) {
+    async function block(sb, ip, reason, counts, days) {
         const { data: prior } = await sb.from('security_events').select('id', { count: 'exact', head: false }).eq('ip_address', ip).eq('event_type', 'threat_auto_block').gte('created_at', new Date(now() - 90 * 86400000).toISOString()).limit(10);
         const strikes = Math.min((prior || []).length, ESCALATION_MINUTES.length - 1);
         const shared = INCIDENT ? await isSharedNetwork(sb, ip) : false;
-        const permanent = INCIDENT && !shared;
-        const minutes = permanent ? FAR_FUTURE_MINUTES : (INCIDENT ? 24 * 60 : ESCALATION_MINUTES[strikes]);
+        const timed = Number(days) > 0; // 29 Nov: some signals earn a timed block (7 days) even in incident mode
+        const permanent = INCIDENT && !shared && !timed;
+        const minutes = permanent ? FAR_FUTURE_MINUTES : (timed ? Math.round(Number(days) * 24 * 60) : (INCIDENT ? 24 * 60 : ESCALATION_MINUTES[strikes]));
         const { data: active } = await sb.from('blocked_ips').select('id').eq('ip_address', ip).gt('expires_at', new Date(now()).toISOString()).limit(1);
         if (!active || active.length === 0) {
             const { error } = await sb.from('blocked_ips').insert({ ip_address: ip, reason: `auto: ${reason}`.slice(0, 200), block_reason: `auto: ${reason}`.slice(0, 200), expires_at: new Date(now() + minutes * 60000).toISOString(), ...(permanent ? { is_permanent: true } : {}) });
@@ -143,7 +163,7 @@ export function buildThreatGuard({ getSupabase, notify, env = process.env, now =
         await sb.from('security_events').insert({ event_type: 'threat_auto_block', ip_address: ip, severity: 'critical', details: { reason, minutes, strikes: strikes + 1, signals: counts, shared_network: shared }, created_at: new Date(now()).toISOString() });
         if (notify) {
             const t = now(); while (alertTimes.length && t - alertTimes[0] > 3600000) alertTimes.shift();
-            if (alertTimes.length < 5) { alertTimes.push(t); try { await notify(`ODUSBABA blocked an IP automatically (${ip})`, `Reason: ${reason}\nBlocked for: ${permanent ? 'PERMANENTLY (incident mode)' : (shared ? '24 hours (shared network address, so not permanent)' : minutes + ' minutes')} (strike ${strikes + 1})\nSignals in the last ${WINDOW_MINUTES} minutes: ${JSON.stringify(counts)}\n\nReview or lift it in Admin > Security. Block emails are limited to 5 an hour.`); } catch { /* alerts must never break a request */ } }
+            if (alertTimes.length < 5) { alertTimes.push(t); try { await notify(`ODUSBABA blocked an IP automatically (${ip})`, `Reason: ${reason}\nBlocked for: ${permanent ? 'PERMANENTLY (incident mode)' : (timed ? Math.round(minutes / 1440) + ' days (low-risk signal, expires by itself)' : (shared ? '24 hours (shared network address, so not permanent)' : minutes + ' minutes'))} (strike ${strikes + 1})\nSignals in the last ${WINDOW_MINUTES} minutes: ${JSON.stringify(counts)}\n\nReview or lift it in Admin > Security. Block emails are limited to 5 an hour.`); } catch { /* alerts must never break a request */ } }
         }
         return { minutes };
     }
@@ -159,10 +179,16 @@ export function buildThreatGuard({ getSupabase, notify, env = process.env, now =
             if (error) throw error;
             const m = mode(); if (m === 'off') return { blocked: false };
             const certain = signals.find(s => RULES[s.event]?.certain);
-            if (certain) { await block(sb, ip, RULES[certain.event].why, { [certain.event]: 1 }); return { blocked: true }; }
+            if (certain) { await block(sb, ip, RULES[certain.event].why, { [certain.event]: 1 }, RULES[certain.event].blockDays); return { blocked: true }; }
             if (m === 'on') {
                 const sc = await score(sb, ip);
-                if (sc.total >= BLOCK_SCORE) { await block(sb, ip, `score ${sc.total} in ${WINDOW_MINUTES} min`, sc.counts); return { blocked: true }; }
+                if (sc.total >= BLOCK_SCORE) {
+                    // a timed block only when EVERY signal that built the score is a low-risk one; any other signal keeps the old (permanent) rule
+                    const keys = Object.keys(sc.counts);
+                    const days = keys.length && keys.every(k => RULES[k]?.blockDays) ? Math.max(...keys.map(k => RULES[k].blockDays)) : undefined;
+                    await block(sb, ip, `score ${sc.total} in ${WINDOW_MINUTES} min`, sc.counts, days);
+                    return { blocked: true };
+                }
             }
             return { blocked: false };
         } catch (err) { console.warn('threatGuard failed, failing open:', err.message); return { blocked: false }; }
@@ -179,6 +205,14 @@ export function buildThreatGuard({ getSupabase, notify, env = process.env, now =
             const sc = res?.statusCode;
             if (sc === 403) return report(req, ip, [{ event: 'threat_forbidden', details: { action: req.query?.action || null } }], userId);
             if (sc === 429) return report(req, ip, [{ event: 'threat_too_many_requests', details: { action: req.query?.action || null } }], userId);
+            // 29 Nov: a refused (401) call with no sign-in token that did not come from one of our pages, to an action that is not a machine callback.
+            if (sc === 401) {
+                const act = String(req.query?.action || '');
+                const hasToken = /^bearer\s+\S+/i.test(String(req.headers?.authorization || ''));
+                if (!hasToken && !fromOurSite(req, env) && !MACHINE_ACTION.test(act) && !HARMLESS_ACTIONS.has(act)) {
+                    return report(req, ip, [{ event: 'threat_unauth_probe', details: { action: act.slice(0, 80) } }], null);
+                }
+            }
             return Promise.resolve({ blocked: false });
         },
         honeypot: (req, ip) => report(req, ip, [{ event: 'threat_honeypot', details: { path: String(req.headers?.['x-vercel-original-path'] || req.query?.p || req.url || '').slice(0, 160) } }], null),
